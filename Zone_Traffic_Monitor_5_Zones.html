@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Live Arduino zone states and daily traffic by zone."><title>Zone Traffic Monitor</title>
+<style>
+:root{color-scheme:dark;--bg:#111512;--panel:#191f1a;--edge:#344036;--muted:#aab8ad;--ink:#f5f8f2;--lime:#d5f287;--z1:#d5f287;--z2:#79d8ff;--z3:#ffad81}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5 system-ui,sans-serif}header{border-bottom:1px solid var(--edge)}.top,main{width:min(1160px,calc(100% - 36px));margin:auto}.top{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 0}.identity,.sync{display:flex;align-items:center;gap:10px}.mark{width:32px;height:32px;background:var(--lime);color:#182019;border-radius:8px;display:grid;place-items:center;font-weight:900}.sync{color:var(--muted);font-size:.9rem}.sync i{width:8px;height:8px;background:#8d9b90;border-radius:50%;flex:none}.sync[data-state=ok] i{background:var(--lime)}.sync[data-state=error] i{background:var(--z3)}
+main{padding:34px 0 40px}.heading,.section-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}h1,h2,h3,p{margin:0}h1{font-size:clamp(2.15rem,6vw,3.8rem);line-height:1.1;letter-spacing:-.055em}h2{font-size:1.45rem;letter-spacing:-.035em}h3{font-size:1rem}.sub{color:var(--muted);font-size:.92rem;margin-top:4px}button,select{font:inherit;color:var(--ink);background:#222b23;border:1px solid var(--edge);border-radius:8px;padding:8px 13px;min-height:42px}button{cursor:pointer}button:disabled{opacity:.55}button:focus-visible,select:focus-visible{outline:2px solid var(--lime);outline-offset:3px}.zones{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;margin:24px 0}.zone,.panel{background:var(--panel);border:1px solid var(--edge);border-radius:14px}.zone{padding:16px;position:relative;overflow:hidden;border-top:3px solid var(--zone)}.zone-live{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}.state{font-size:clamp(1.25rem,3.3vw,1.85rem);font-weight:750;margin:7px 0}.zone[data-detected=true] .state{color:var(--zone)}.zone small{color:var(--muted)}.counter{font-size:1.15rem;font-weight:700}.panel{padding:18px;margin:14px 0}.chart{width:100%;height:240px;display:block;margin-top:12px}.traffic-chart{height:210px}.legend{display:flex;gap:15px;flex-wrap:wrap;color:var(--muted);font-size:.88rem;margin-top:6px}.legend span{display:flex;align-items:center;gap:6px}.legend b{height:8px;width:8px;border-radius:50%;background:var(--zone)}.scroll{overflow:auto;max-height:340px;margin-top:10px}table{width:100%;border-collapse:collapse;min-width:410px;font-variant-numeric:tabular-nums}td,th{text-align:right;padding:9px 4px;border-bottom:1px solid var(--edge)}th{position:sticky;top:0;background:var(--panel);color:var(--muted);font-size:.875rem}td:first-child,th:first-child{text-align:left}.notice{color:var(--z3);margin-top:10px}.notice:empty{display:none}footer{color:var(--muted);font-size:.88rem;margin-top:18px}
+@media(max-width:760px){.top,main{width:calc(100% - 24px)}main{padding-top:24px}.zones{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:18px 0}.zone{padding:9px}.zone h3,.zone small{font-size:.8rem}.state{font-size:1.05rem}.panel{padding:12px}.sync{font-size:.8rem}.chart{height:218px}.traffic-chart{height:190px}}@media(max-width:345px){.zones{grid-template-columns:1fr}.zone{padding:12px}.zone-live{flex-wrap:nowrap}}
+</style></head>
+<body><header><div class="top"><div class="identity"><span class="mark" aria-hidden="true">≋</span><strong>Traffic Monitor</strong></div><div id="sync" class="sync" role="status"><i></i><span>Connecting…</span></div></div></header>
+<main><div class="heading"><div><h1>Zone traffic</h1><p id="updated" class="sub">Arduino UNO R4 WiFi · Cairo time</p></div><button id="refresh" type="button">Refresh data</button></div>
+<p id="notice" class="notice" role="status"></p>
+<section class="zones" id="zones" aria-label="Current zone states"></section>
+<section class="panel"><div class="section-head"><div><h2>Daily traffic</h2><p class="sub">Counts each switch from clear to detected, by Cairo date.</p></div><label>Chart <select id="days"><option value="14">Last 14 days</option><option value="30">Last 30 days</option><option value="all">All time</option></select></label></div><canvas id="dailyChart" class="chart traffic-chart" role="img" aria-label="Stacked bar chart of daily detections by zone"></canvas><div id="legend" class="legend"></div>
+<div class="scroll" tabindex="0" aria-label="Daily traffic table"><table><thead><tr><th>Date</th><th>Zone 1</th><th>Zone 2</th><th>Zone 3</th><th>Zone 4</th><th>Zone 5</th><th>Total</th></tr></thead><tbody id="dailyRows"></tbody></table></div></section>
+<footer>Times reflect when Firebase received each reading. Current states reflect the latest recorded reading.</footer></main><script>
+"use strict";
+const endpoint = "https://idk-this-fucking-project-default-rtdb.europe-west1.firebasedatabase.app/devices/uno-r4/history.json";
+const colors = ["#d5f287", "#79d8ff", "#ffad81", "#d6abff", "#ffdf75"];
+const cairo = {timeZone:"Africa/Cairo"};
+const dateKey = new Intl.DateTimeFormat("en-CA", {...cairo, year:"numeric", month:"2-digit", day:"2-digit"});
+const timeLabel = new Intl.DateTimeFormat("en", {...cairo, month:"short", day:"numeric", hour:"numeric", minute:"2-digit"});
+const $ = id => document.getElementById(id);
+const dayMs = 86400000;
+let readings = [], days = [], loading = false;
+function normalize(raw) {
+  return Object.entries(raw || {}).flatMap(([key,row]) => {
+    if (!row || !Number.isFinite(row.uploadedAt) || row.uploadedAt < Date.UTC(2020,0,1) || row.uploadedAt > Date.now() + dayMs) return [];
+    const states = [row.sensor1, row.sensor2, row.sensor3];
+    if (!states.every(value => typeof value === "boolean")) return [];
+    for (const value of [row.sensor4, row.sensor5]) {
+      states.push(typeof value === "boolean" ? value : null);
+    }
+    return [{key,t:row.uploadedAt,states}];
+  }).sort((a,b) => a.t-b.t || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+function aggregate(rows) {
+  const counts = new Map();
+  let previous = null;
+  for (const row of rows) {
+    const key = dateKey.format(row.t);
+    if (!counts.has(key)) counts.set(key,colors.map(() => null));
+    const day = counts.get(key);
+    row.states.forEach((state,i) => {
+      if (state === null) return;
+      day[i] = (day[i] ?? 0) + Number(state && previous?.[i] === false);
+    });
+    previous = row.states;
+  }
+  if (!rows.length) return [];
+  const first = Date.parse(dateKey.format(rows[0].t));
+  const last = Date.parse(dateKey.format(Math.max(Date.now(),rows.at(-1).t)));
+  const result = [];
+  for (let stamp = first; stamp <= last; stamp += dayMs) {
+    const key = new Date(stamp).toISOString().slice(0,10);
+    result.push({key, counts:counts.get(key) || colors.map(() => null)});
+  }
+  return result;
+}
+
+function setupCanvas(canvas) {
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(ratio,ratio);
+  ctx.font = "12px system-ui";
+  ctx.textBaseline = "middle";
+  return {ctx,width,height};
+}
+
+function line(ctx,x1,y1,x2,y2,color) {
+  ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+}
+
+function emptyChart(ctx,width,height,text) {
+  ctx.fillStyle = "#aab8ad"; ctx.textAlign = "center"; ctx.fillText(text,width/2,height/2);
+}
+
+const total = counts => counts.reduce((a,b) => a+(b ?? 0),0);
+
+function dailyChart() {
+  const {ctx,width,height} = setupCanvas($("dailyChart"));
+  if (!days.length) return emptyChart(ctx,width,height,"Waiting for daily traffic data");
+  const limit = Number($("days").value);
+  const visible = limit ? days.slice(-limit) : days;
+  const left = 38, right = width-8, top = 10, bottom = height-29;
+  const step = (right-left)/visible.length;
+  const peak = visible.reduce((max,day) => Math.max(max,total(day.counts)),1);
+  const unit = Math.max(1, Math.ceil(peak/4));
+  const max = Math.ceil(peak/unit)*unit;
+  for (let tick=0;tick<=max;tick+=unit) {
+    const py = bottom-(bottom-top)*tick/max;
+    line(ctx,left,py,right,py,"#344036");
+    ctx.fillStyle = "#aab8ad"; ctx.textAlign = "right"; ctx.fillText(String(tick),left-6,py);
+  }
+  const labelEvery = Math.max(1,Math.ceil(visible.length/(width<500?4:8)));
+  visible.forEach((day,i) => {
+    const center = left + step*(i+.5);
+    let base = bottom;
+    day.counts.forEach((value,zone) => {
+      const barHeight = (bottom-top)*(value ?? 0)/max;
+      ctx.fillStyle = colors[zone];
+      const barWidth = Math.min(34, step*.76);
+      ctx.fillRect(center-barWidth/2,base-barHeight,barWidth,barHeight);
+      base -= barHeight;
+    });
+    if (i % labelEvery === 0) {
+      ctx.fillStyle = "#aab8ad";
+      ctx.textAlign = i === 0 ? "left" : "center";
+      ctx.fillText(day.key.slice(5),Math.min(right-19,center),height-11);
+    }
+  });
+}
+
+function render() {
+  const latest = readings.at(-1);
+  const today = days.find(day => day.key === dateKey.format(Date.now()));
+  $("zones").innerHTML = colors.map((color,i) => {
+    const detected = latest?.states[i];
+    return `<article class="zone" style="--zone:${color}" data-detected="${detected}"><div class="zone-live"><h3>Zone ${i+1}</h3></div><p class="state">${detected == null ? "No data" : detected ? "Detected" : "Clear"}</p><small><span class="counter">${today?.counts[i] ?? "—"}</span> today</small></article>`;
+  }).join("");
+  $("dailyRows").innerHTML = days.length ? days.slice().reverse().map(day =>
+    `<tr><td>${day.key}</td>${day.counts.map(value=>`<td>${value ?? "—"}</td>`).join("")}<td><strong>${day.counts.every(value => value === null) ? "—" : total(day.counts)}</strong></td></tr>`
+  ).join("") : '<tr><td colspan="7">No daily records yet</td></tr>';
+  $("updated").textContent = latest ? "Latest reading · "+timeLabel.format(latest.t)+" Cairo time" : "Arduino UNO R4 WiFi · Cairo time";
+  dailyChart();
+}
+
+function status(state,label) {
+  $("sync").dataset.state = state;
+  $("sync").querySelector("span").textContent = label;
+}
+
+async function refresh() {
+  if (loading) return;
+  loading = true;
+  $("refresh").disabled = true;
+  try {
+    const result = await fetch(endpoint,{cache:"no-store",signal:AbortSignal.timeout(12000)});
+    if (!result.ok) throw new Error("Firebase HTTP "+result.status);
+    const raw = await result.json();
+    readings = normalize(raw);
+    days = aggregate(readings);
+    status("ok",readings.length ? "Firebase synced" : "No readings yet");
+    $("notice").textContent = !readings.length && raw
+      ? "Firebase returned records, but none matched the Arduino history format." : "";
+    render();
+  } catch (error) {
+    status("error","Sync failed");
+    $("notice").textContent = (readings.length ? "Showing the last successful sync. " : "") +
+      (/401|403/.test(error.message) ? "Firebase denied read access to the history path." : "Could not read Firebase history. Try refreshing.");
+  } finally {
+    loading = false;
+    $("refresh").disabled = false;
+  }
+}
+
+const legend = colors.map((color,i)=>`<span style="--zone:${color}"><b></b>Zone ${i+1}</span>`).join("");
+$("legend").innerHTML = legend;
+$("refresh").addEventListener("click",refresh);
+$("days").addEventListener("change",dailyChart);
+new ResizeObserver(dailyChart).observe($("dailyChart"));
+render();
+refresh();
+setInterval(() => {if (!document.hidden) refresh();},20000);
+document.addEventListener("visibilitychange",() => {if (!document.hidden) refresh();});
+
+</script></body></html>
